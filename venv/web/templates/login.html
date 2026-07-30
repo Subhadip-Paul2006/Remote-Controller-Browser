@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="csrf-token" content="{{ csrf_token }}">
+    <meta name="description" content="Authenticate to access the PC Remote Lock control panel">
+    <title>Login — PC Remote Lock</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body class="login-body">
+    <!-- Matrix digital rain canvas -->
+    <canvas id="matrix-canvas"></canvas>
+
+    <header class="glass-header">
+        <div class="header-content">
+            <div class="header-branding">
+                <span class="logo-emoji"></span>
+                <span class="header-title">AUTH_REQUIRED</span>
+            </div>
+            <div class="controls-row">
+                <button id="theme-toggle" class="icon-btn" title="Toggle theme">
+                    <span id="theme-icon">🌙</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <div class="container">
+        <div class="card glass-card">
+            <h1 class="card-title text-center">TERMINAL ACCESS</h1>
+
+            {% if error %}
+            <div class="alert alert-danger">
+                <span class="alert-icon"></span>
+                <span>{{ error }}</span>
+            </div>
+            {% endif %}
+
+            <form method="POST" action="{{ url_for('login') }}" class="login-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+                <div class="input-group">
+                    <label class="input-label" for="password">Enter passphrase for access:</label>
+                    <div class="input-wrapper">
+                        <span class="input-icon-left"></span>
+                        <input
+                            type="password"
+                            id="password"
+                            name="password"
+                            class="input-field blink-cursor"
+                            placeholder="***"
+                            required
+                            autocomplete="current-password"
+                            autofocus
+                        >
+                    </div>
+                </div>
+
+                <button type="submit" class="btn-primary">
+                    <span>authenticate</span>
+                    <span class="btn-arrow"></span>
+                </button>
+            </form>
+        </div>
+
+        <div class="terminal-line text-center" style="margin-top: 16px;">
+            <a href="{{ url_for('index') }}" style="color: var(--muted-text); text-decoration: none;">$ exit</a>
+        </div>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+    <!-- Matrix Rain Effect -->
+    <script>
+    (function() {
+        const canvas = document.getElementById('matrix-canvas');
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        resize();
+        window.addEventListener('resize', resize);
+
+        const fontSize = 14;
+        let columns = Math.floor(canvas.width / fontSize);
+        let drops = Array(columns).fill(1);
+
+        const chars = '01';
+
+        function draw() {
+            ctx.fillStyle = 'rgba(4, 4, 4, 0.06)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            ctx.fillStyle = '#00ff41';
+            ctx.font = fontSize + 'px monospace';
+
+            for (let i = 0; i < drops.length; i++) {
+                const text = chars.charAt(Math.floor(Math.random() * chars.length));
+                ctx.fillText(text, i * fontSize, drops[i] * fontSize);
+
+                if (drops[i] * fontSize > canvas.height && Math.random() > 0.975) {
+                    drops[i] = 0;
+                }
+                drops[i]++;
+            }
+        }
+
+        if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            setInterval(draw, 50);
+        }
+
+        window.addEventListener('resize', () => {
+            columns = Math.floor(canvas.width / fontSize);
+            drops = Array(columns).fill(1);
+        });
+    })();
+    </script>
+</body>
+</html>

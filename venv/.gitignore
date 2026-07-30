@@ -1,0 +1,26 @@
+# Python Virtual Environment
+Include/
+Lib/
+Scripts/
+pyvenv.cfg
+# Compiled Python files
+web/__pycache__/
+*.py[cod]
+*$py.class
+
+# User configurations containing sensitive details
+config.json
+
+# Environment logs
+*.log
+
+# Windows-specific system files
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Live Presence system runtime files
+status.json
+status.json.tmp
+
+web/app.log

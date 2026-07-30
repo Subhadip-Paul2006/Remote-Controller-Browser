@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="csrf-token" content="{{ csrf_token }}">
+    <meta name="fallback-domain" content="{{ fallback_domain }}">
+    <meta name="description" content="PC Remote Lock — authenticated command dashboard">
+    <title>Dashboard — PC Remote Lock</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body class="dashboard-body">
+    <!-- Matrix digital rain canvas -->
+    <canvas id="matrix-canvas"></canvas>
+
+    <!-- Navigation / Header -->
+    <header class="glass-header">
+        <div class="header-content">
+            <div class="header-branding">
+                <span class="logo-emoji"></span>
+                <span class="header-title">REMOTE_ROOT</span>
+            </div>
+
+            <div class="controls-row">
+                <button id="theme-toggle" class="icon-btn" title="Toggle theme">
+                    <span id="theme-icon"></span>
+                </button>
+                <a href="{{ url_for('logout') }}" class="icon-btn logout-btn" title="Logout" style="text-decoration: none;">
+                    <span>$ logout</span>
+                </a>
+            </div>
+        </div>
+    </header>
+
+    <div class="container dashboard-container">
+        
+        <!-- Live Presence Card -->
+        <div class="card glass-card presence-card" id="presence-card">
+            <div class="presence-header">
+                <div class="presence-branding">
+                    <div class="live-indicator-badge" id="live-indicator-badge">
+                        <span class="glowing-dot"></span>
+                        <span class="live-label">LIVE</span>
+                    </div>
+                    <span class="presence-device-title" id="presence-device-title">Destructive-LOQ</span>
+                </div>
+                <span class="user-role-badge">ROOT</span>
+            </div>
+
+            <div class="presence-grid">
+                <div class="presence-item">
+                    <span class="presence-label">Status</span>
+                    <span class="presence-value text-success blink-cursor" id="presence-status">Online</span>
+                </div>
+                <div class="presence-item">
+                    <span class="presence-label">Activity</span>
+                    <span class="presence-value" id="presence-activity">--</span>
+                </div>
+                <div class="presence-item">
+                    <span class="presence-label">Session Started</span>
+                    <span class="presence-value" id="presence-session-started">--</span>
+                </div>
+                <div class="presence-item">
+                    <span class="presence-label">Live Duration</span>
+                    <span class="presence-value font-mono" id="presence-live-duration">00h 00m 00s</span>
+                </div>
+                <div class="presence-item">
+                    <span class="presence-label">Device</span>
+                    <span class="presence-value" id="presence-device">Destructive-LOQ</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Server Status Card -->
+        <div class="card glass-card">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+                <h2 class="card-title" style="margin-bottom: 0;">SERVER_INFO</h2>
+                <div class="status-badge badge-disconnected" id="connection-badge">
+                    <span class="badge-dot pulse-dot"></span>
+                    <span id="badge-text">CONNECTING</span>
+                </div>
+            </div>
+
+            <div class="status-grid">
+                <div class="status-item">
+                    <span class="status-label">Device</span>
+                    <span class="status-value" id="device-name">--</span>
+                </div>
+                <div class="status-item">
+                    <span class="status-label">IP Address</span>
+                    <span class="status-value font-mono" id="ip-address">--</span>
+                </div>
+                <div class="status-item">
+                    <span class="status-label">Uptime</span>
+                    <span class="status-value font-mono" id="server-uptime">--</span>
+                </div>
+                <div class="status-item">
+                    <span class="status-label">Server Time</span>
+                    <span class="status-value font-mono" id="server-time">--</span>
+                </div>
+                <div class="status-item" style="grid-column: span 2;">
+                    <span class="status-label">MAC Address</span>
+                    <span class="status-value font-mono blink-cursor" id="mac-address">--</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Lock & Power Control Card -->
+        <div class="card glass-card control-card">
+            <h2 class="card-title text-center">SYSTEM_COMMANDS</h2>
+
+            <div class="lock-container">
+                <button id="lock-btn" class="lock-btn lock-btn-glow" aria-label="Lock Windows Computer">
+                    <div class="lock-icon-ring">
+                        <span class="lock-icon"></span>
+                    </div>
+                    <span class="lock-btn-text">lockscreen</span>
+                </button>
+            </div>
+
+            <div class="power-actions-grid">
+                <button id="shutdown-btn" class="btn-power btn-shutdown" aria-label="Shutdown Computer">
+                    <div class="power-icon-circle">
+                        <span class="power-icon"></span>
+                    </div>
+                    <span class="power-text">poweroff</span>
+                </button>
+                <button id="sleep-btn" class="btn-power btn-sleep" aria-label="Put Computer to Sleep">
+                    <div class="power-icon-circle">
+                        <span class="power-icon"></span>
+                    </div>
+                    <span class="power-text">sleep</span>
+                </button>
+                <button id="wake-btn" class="btn-power btn-wake" aria-label="Wake Up Computer (Wake on LAN)">
+                    <div class="power-icon-circle">
+                        <span class="power-icon"></span>
+                    </div>
+                    <span class="power-text">wake_on_lan</span>
+                </button>
+            </div>
+
+            <div class="tip-box">
+                <span class="tip-icon"></span>
+                <p class="tip-text">
+                    > wake_on_lan sends a magic packet broadcast. Host must have WOL configured in BIOS.
+                </p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Success Screen Overlay (Terminal Style) -->
+    <div id="success-overlay" class="success-overlay" role="alert" aria-live="assertive">
+        <div class="success-content-wrapper">
+            <span id="success-icon" class="success-icon" aria-hidden="true"></span>
+            <h2 id="success-title" class="success-title">Executing...</h2>
+            <p id="success-subtitle" class="success-subtitle blink-cursor">Done. Returning to prompt...</p>
+        </div>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+    <!-- Matrix Rain Effect -->
+    <script>
+    (function() {
+        const canvas = document.getElementById('matrix-canvas');
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        resize();
+        window.addEventListener('resize', resize);
+
+        const fontSize = 14;
+        let columns = Math.floor(canvas.width / fontSize);
+        let drops = Array(columns).fill(1);
+
+        const chars = '01';
+
+        function draw() {
+            ctx.fillStyle = 'rgba(4, 4, 4, 0.06)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            ctx.fillStyle = '#00ff41';
+            ctx.font = fontSize + 'px monospace';
+
+            for (let i = 0; i < drops.length; i++) {
+                const text = chars.charAt(Math.floor(Math.random() * chars.length));
+                ctx.fillText(text, i * fontSize, drops[i] * fontSize);
+
+                if (drops[i] * fontSize > canvas.height && Math.random() > 0.975) {
+                    drops[i] = 0;
+                }
+                drops[i]++;
+            }
+        }
+
+        if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            setInterval(draw, 50);
+        }
+
+        window.addEventListener('resize', () => {
+            columns = Math.floor(canvas.width / fontSize);
+            drops = Array(columns).fill(1);
+        });
+    })();
+    </script>
+</body>
+</html>

@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="description" content="Workstation live status — PC Remote Lock system readout">
+    <title>System Status — PC Remote Lock</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body class="landing-body">
+    <!-- Matrix digital rain canvas -->
+    <canvas id="matrix-canvas"></canvas>
+
+    <!-- Boot Sequence Screen -->
+    <div id="boot-screen">
+        <div class="boot-line" id="boot-1">INITIALIZING CLIENT...</div>
+        <div class="boot-line" id="boot-2">LOCATING HOST ON LAN...</div>
+        <div class="boot-line" id="boot-3">ESTABLISHING CONNECTION...</div>
+        <div class="boot-line" id="boot-4">VERIFYING SESSION...</div>
+        <div class="boot-line" id="boot-5">CONNECTION SECURE</div>
+    </div>
+
+    <div class="container landing-container" id="main-content" style="opacity: 0; transition: opacity 0.5s;">
+        <!-- Terminal boot header -->
+        <div class="terminal-header">
+            <span class="terminal-prompt">$ status_check --live</span>
+            <h1 class="terminal-title">REMOTE WORKSTATION STATUS</h1>
+            <p class="terminal-subtitle">Node is live. Broadcasting telemetry. Awaiting authenticated commands.</p>
+        </div>
+
+        <!-- System Info Readout Card -->
+        <div class="card glass-card status-glass-card" id="landing-status-card"
+             data-server-time="{{ server_time_iso }}"
+             data-uptime-seconds="{{ uptime_seconds }}">
+            <h2 class="card-title">SYSTEM READOUT</h2>
+
+            <div class="sys-readout">
+                <div class="sys-row">
+                    <span class="sys-key">Device</span>
+                    <span class="sys-val">{{ device_name }}</span>
+                </div>
+                <div class="sys-row">
+                    <span class="sys-key">IP Address</span>
+                    <span class="sys-val">{{ ip_address }}</span>
+                </div>
+                <div class="sys-row">
+                    <span class="sys-key">Server Time</span>
+                    <span class="sys-val blink-cursor" id="landing-server-time">--</span>
+                </div>
+                <div class="sys-row">
+                    <span class="sys-key">Uptime</span>
+                    <span class="sys-val" id="landing-server-uptime">--</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Live Presence Card -->
+        <div class="card glass-card presence-card" id="presence-card">
+            <div class="presence-header">
+                <div class="presence-branding">
+                    <div class="live-indicator-badge" id="live-indicator-badge">
+                        <span class="glowing-dot"></span>
+                        <span class="live-label">LIVE</span>
+                    </div>
+                    <span class="presence-device-title" id="presence-device-title">Destructive-LOQ</span>
+                </div>
+            </div>
+
+            <div class="presence-grid">
+                <div class="presence-item">
+                    <span class="presence-label">Status</span>
+                    <span class="presence-value text-success blink-cursor" id="presence-status">Online</span>
+                </div>
+                <div class="presence-item">
+                    <span class="presence-label">Activity</span>
+                    <span class="presence-value" id="presence-activity">--</span>
+                </div>
+                <div class="presence-item">
+                    <span class="presence-label">Session Started</span>
+                    <span class="presence-value" id="presence-session-started">--</span>
+                </div>
+                <div class="presence-item">
+                    <span class="presence-label">Live Duration</span>
+                    <span class="presence-value font-mono" id="presence-live-duration">00h 00m 00s</span>
+                </div>
+                <div class="presence-item">
+                    <span class="presence-label">Device</span>
+                    <span class="presence-value" id="presence-device">Destructive-LOQ</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- CTA -->
+        <div class="action-footer">
+            <a href="{{ url_for('login') }}" class="btn-primary">
+                <span>access_terminal</span>
+                <span class="btn-arrow"></span>
+            </a>
+        </div>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+    
+    <!-- Boot Sequence Animation -->
+    <script>
+    document.addEventListener("DOMContentLoaded", () => {
+        const lines = [
+            document.getElementById("boot-1"),
+            document.getElementById("boot-2"),
+            document.getElementById("boot-3"),
+            document.getElementById("boot-4"),
+            document.getElementById("boot-5")
+        ];
+        
+        let delay = 0;
+        lines.forEach((line, index) => {
+            setTimeout(() => {
+                line.classList.add("show");
+            }, delay);
+            delay += 300 + Math.random() * 200; // Random typing delay
+        });
+
+        setTimeout(() => {
+            document.getElementById("boot-screen").style.display = "none";
+            document.getElementById("main-content").style.opacity = "1";
+        }, delay + 500);
+    });
+    </script>
+
+    <!-- Matrix Rain Effect (lightweight canvas) -->
+    <script>
+    (function() {
+        const canvas = document.getElementById('matrix-canvas');
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        resize();
+        window.addEventListener('resize', resize);
+
+        const fontSize = 14;
+        let columns = Math.floor(canvas.width / fontSize);
+        let drops = Array(columns).fill(1);
+
+        const chars = '01';
+
+        function draw() {
+            ctx.fillStyle = 'rgba(4, 4, 4, 0.06)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            ctx.fillStyle = '#00ff41';
+            ctx.font = fontSize + 'px monospace';
+
+            for (let i = 0; i < drops.length; i++) {
+                const text = chars.charAt(Math.floor(Math.random() * chars.length));
+                ctx.fillText(text, i * fontSize, drops[i] * fontSize);
+
+                if (drops[i] * fontSize > canvas.height && Math.random() > 0.975) {
+                    drops[i] = 0;
+                }
+                drops[i]++;
+            }
+        }
+
+        // Check for reduced motion
+        if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            setInterval(draw, 50);
+        }
+
+        window.addEventListener('resize', () => {
+            columns = Math.floor(canvas.width / fontSize);
+            drops = Array(columns).fill(1);
+        });
+    })();
+    </script>
+</body>
+</html>
