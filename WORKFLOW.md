@@ -17,11 +17,11 @@ Ek chhota sa **Flask web server** jo tumhare Windows PC par chalta hai. Phone ya
 ├── status.json          → live presence state (har 5 sec update hota hai)
 ├── start.bat            → launcher script (Python detect karke app.py chalaata hai)
 └── web/
-    ├── app.py           → main Flask app (routes + auth + power commands)
-    ├── presence.py      → background presence tracker (online/offline detect)
+    ├── app.py           → main Flask app (routes + auth + power commands + SSE endpoint /api/events)
+    ├── presence.py      → background presence tracker (online/offline detect) + in-process SSE broadcaster
     ├── app.log          → server logs
     ├── templates/       → landing.html, login.html, dashboard.html
-    └── static/          → CSS + main.js (frontend logic)
+    └── static/          → CSS + main.js (SSE client with polling fallback)
 ```
 
 ---
@@ -110,13 +110,40 @@ Har button ek **authenticated POST** bhejta hai CSRF token ke saath:
 - Error hone par alert popup + `app.log` me detail log ho jaata hai.
 - Sleep/Shutdown ke andar hi presence system ke Win32 listener ko `PBT_APMSUSPEND` / `WM_ENDSESSION` milta hai aur vo `status.json` ko `offline` mark kar deta hai — **isliye dashboard ko pata chal jaata hai PC gaya**.
 
-### 8️⃣ Live Updates (Frontend Polling)
+### 8️⃣ Live Updates (SSE push + polling fallback)
 
-`static/js/main.js` me 3 alag polling loops chalte hain:
+Pehle `static/js/main.js` teen alag **polling loops** chalata tha. Ab wo
+**Server-Sent Events (SSE)** pe switch ho gaya hai, polling sirf fallback ke
+liye bacha hai:
 
-1. **`/api/status` har 3 sec** → server info card update + Connected/Disconnected badge.
-2. **`/status.json` har 5 sec** (cache disabled) → presence card update + live duration counter (har second client-side badhta hai).
-3. **Fallback check har 5 sec** (sirf jab `fallback_domain` set ho) → agar tunnel/broadcast fail hua (502/503/504/530 ya 2 baar network error), to browser ko `fallback_domain` par **redirect** kar deta hai. Ye tab useful hai jab server Cloudflare Tunnel ke peeche ho aur tunnel gir gaya ho.
+1. **SSE stream (`GET /api/events`)** — browser ka native `EventSource` ek
+   long-lived HTTP connection kholta hai. Server do tarah ke events push
+   karta hai:
+   - `event: telemetry` — har 1 second me time/uptime/IP/MAC (server info
+     card isse update hota hai);
+   - `event: presence` — har consistency write pe (matlab 5-second heartbeat
+     ya koi bhi shutdown/sleep-triggered `status.json` update) turant push —
+     presence card isse live hota hai.
+   Connection tootne pe `EventSource` khud reconnect karta hai aur
+   `Last-Event-ID` bhejta hai, jisse server missed presence snapshot replay
+   kar deta hai.
+2. **Polling fallback** — agar `EventSource` browser me ho hi na, ya stream
+   establish na ho paye (koi strict proxy strip kar de), to `main.js` apne
+   purane 3-second `/api/status` aur 5-second `/status.json` polling loops
+   chala deta hai. Stream error teeno events pe `Disconnected` badge dikhata
+   hai, aur thik hote hi `open` pe polling timers band ho jaate hain.
+3. **Fallback check har 5 sec** (sirf jab `fallback_domain` set ho) → agar
+   tunnel/broadcast fail hua (502/503/504/530 ya 2 baar network error), to
+   browser ko `fallback_domain` par **redirect** kar deta hai. Ye tab useful
+   hai jab server Cloudflare Tunnel ke peeche ho aur tunnel gir gaya ho.
+
+> 💡 **Kaise kaam karta hai andar:** `presence.py` me har `write_status()`
+> call ek monotonically-badhte version ke saath payload ko in-process
+> subscriber queues me fan-out karti hai. Flask route `GET /api/events` ek
+> generator chala ke un queues ko `text/event-stream` format me yield karta
+> hai, aur connection band hone pe `finally` me queue unregister kar deta
+> hai — koi memory leak nahi. Sab kuch sirf Python standard library
+> (`queue`, `threading`) se hai — koi naya pip package nahi.
 
 ### 9️⃣ Logout
 
@@ -131,21 +158,25 @@ Phone Browser                    Flask Server (web/app.py + presence.py)
 ─────────────                    ────────────────────────────────────────
     │                                         │
     │  GET /  ──────────────────────────────► │ landing page (public)
-    │  ◄─────────── HTML + boot anim          │ presence.json polling starts
+    │  ◄─────────── HTML + boot anim          │ presence stream/polling starts
     │                                         │
     │  POST /login (password + CSRF) ───────► │ check_password_hash()
     │  ◄─────────── redirect /dashboard       │ session create (15 min timeout)
     │                                         │
-    │  GET /api/status (har 3s) ────────────► │ time/uptime/IP/MAC JSON
-    │  GET /status.json (har 5s) ───────────► │ presence heartbeat
-    │                                         │   ▲ presence daemon har 5s likhta hai
+    │  GET /api/events (SSE, stay open) ────► │ ┌ stream starts ──────────────┐
+    │  ◄── event: telemetry (har 1s)          │ │ time/uptime/IP/MAC push     │
+    │  ◄── event: presence  (on each write)   │ │ status.json payload push    │
+    │                                         │ └─────────────────────────────┘
+    │  (agar SSE fail → 3s + 5s polling       │   ▲ presence daemon har 5s
+    │   loops same kaam karte hain)           │     status.json likhta hai +
+    │                                         │     publish() SSE events bhejta
     │                                         │   ▲ Win32 listener shutdown/sleep detect
     │  POST /api/lock (+CSRF) ──────────────► │ LockWorkStation() → PC locked 🔒
     │  POST /api/sleep (+CSRF) ─────────────► │ SetSuspendState() → PC sleeps 😴
     │  POST /api/shutdown (+CSRF) ──────────► │ shutdown /s /t 1 /f → PC off ❌
     │  POST /api/wake (+CSRF) ──────────────► │ WoL magic packet broadcast ⚡
     │                                         │
-    │  (PC offline → status.json offline)     │
+    │  (PC offline → presence event offline)  │
     │  dashboard auto-redirect → fallback     │
 ```
 

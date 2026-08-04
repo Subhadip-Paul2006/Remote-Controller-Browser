@@ -1,6 +1,7 @@
 import os
 import sys
 import time
+import queue
 import socket
 import logging
 import secrets
@@ -9,7 +10,7 @@ import ctypes
 import uuid
 from datetime import datetime, timezone, timedelta
 IST = timezone(timedelta(hours=5, minutes=30))
-from flask import Flask, render_template, request, redirect, url_for, session, jsonify
+from flask import Flask, render_template, request, redirect, url_for, session, jsonify, Response, stream_with_context
 from werkzeug.security import check_password_hash
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -75,10 +76,12 @@ app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(minutes=session_timeout)
 
 # Start the Live Presence System
 try:
+    import presence
     from presence import start_presence_system
     start_presence_system()
     logger.info("Live Presence System initialized and started.")
 except Exception as presence_err:
+    presence = None
     logger.error(f"Failed to start Live Presence System: {presence_err}")
 
 def get_local_ip():
@@ -127,7 +130,7 @@ def security_checks():
 
     # 2. Authentication routing guards
     # Allow access to static assets, landing page, and login endpoints without auth
-    if request.endpoint not in ("index", "login", "static", "get_status_json") and not session.get("logged_in"):
+    if request.endpoint not in ("index", "login", "static", "get_status_json", "sse_events") and not session.get("logged_in"):
         # For API requests, return a JSON error
         if request.path.startswith("/api/"):
             return jsonify({"error": "Session expired or unauthorized."}), 401
@@ -193,19 +196,26 @@ def logout():
 # API Endpoints
 # ==============================================================================
 
+def _read_status_file():
+    """Reads status.json from the workspace root. Returns (data_dict, error_str)."""
+    status_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "status.json")
+    if not os.path.exists(status_path):
+        return None, "status.json not found"
+    try:
+        with open(status_path, "r") as f:
+            return json.load(f), None
+    except Exception as e:
+        return None, str(e)
+
 @app.route("/status.json", methods=["GET"])
 def get_status_json():
     """Serves the status.json presence information."""
-    try:
-        status_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "status.json")
-        if os.path.exists(status_path):
-            with open(status_path, "r") as f:
-                data = json.load(f)
-            return jsonify(data)
-        else:
-            return jsonify({"status": "unavailable", "message": "status.json not found"}), 404
-    except Exception as e:
-        return jsonify({"status": "unavailable", "message": str(e)}), 500
+    data, err = _read_status_file()
+    if data is not None:
+        return jsonify(data)
+    if err == "status.json not found":
+        return jsonify({"status": "unavailable", "message": err}), 404
+    return jsonify({"status": "unavailable", "message": err}), 500
 
 @app.route("/api/status", methods=["GET"])
 def api_status():
@@ -218,6 +228,107 @@ def api_status():
         "uptime": get_uptime_string(),
         "mac_address": config.get("target_mac", "00:00:00:00:00:00")
     })
+
+# ==============================================================================
+# Server-Sent Events (live push updates; no external dependencies)
+# ==============================================================================
+
+SSE_KEEPALIVE_SECONDS = 25
+
+def _sse_format(event, data, event_id=None):
+    """Serializes one SSE frame. ``data`` must be a JSON string."""
+    lines = []
+    if event_id is not None:
+        lines.append(f"id: {event_id}")
+    lines.append(f"event: {event}")
+    lines.append(f"data: {data}")
+    return "\n".join(lines) + "\n\n"
+
+@app.route("/api/events", methods=["GET"])
+def sse_events():
+    """Streams live telemetry (every second) and presence (on change) via SSE.
+
+    The browser ``EventSource`` API reconnects automatically; ``Last-Event-ID``
+    is honored so the client can recover the latest presence state after a drop.
+    If this endpoint is unavailable, the frontend silently falls back to its
+    original 3 s / 5 s polling loops.
+    """
+    last_event_id = request.headers.get("Last-Event-ID")
+
+    def generate():
+        q = presence.subscribe() if presence else None
+        try:
+            # --- Initial sync -------------------------------------------------
+            last_presence_id = None
+            if last_event_id and presence:
+                try:
+                    last_presence_id = int(last_event_id)
+                except (TypeError, ValueError):
+                    last_presence_id = None
+
+            replayed = False
+            if presence and last_presence_id:
+                last = presence.get_last_event()
+                if last and last[0] > last_presence_id:
+                    yield _sse_format(last[1], last[2], last[0])
+                    last_presence_id = last[0]
+                    replayed = True
+
+            if not replayed:
+                # Fresh client (or nothing missed): push the current presence snapshot
+                snap, _ = _read_status_file()
+                if snap is not None:
+                    yield _sse_format("presence", json.dumps(snap))
+
+            # --- Live loop ------------------------------------------------------
+            while True:
+                # Drain queued presence events, keeping only the newest
+                if q is not None:
+                    latest = None
+                    while True:
+                        try:
+                            latest = q.get_nowait()
+                        except queue.Empty:
+                            break
+                    if latest is not None:
+                        if last_presence_id is None or latest[0] > last_presence_id:
+                            last_presence_id = latest[0]
+                            yield _sse_format(latest[1], latest[2], latest[0])
+                        continue  # check again immediately for a burst
+
+                # Telemetry tick (server time advances every second)
+                telemetry = {
+                    "status": "Running",
+                    "current_time": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"),
+                    "device_name": socket.gethostname(),
+                    "ip_address": get_local_ip(),
+                    "uptime": get_uptime_string(),
+                    "mac_address": config.get("target_mac", "00:00:00:00:00:00"),
+                }
+                yield _sse_format("telemetry", json.dumps(telemetry))
+
+                # Sleep 1 s, waking early if a presence event arrives
+                if q is not None:
+                    try:
+                        first = q.get(timeout=1)
+                        if last_presence_id is None or first[0] > last_presence_id:
+                            last_presence_id = first[0]
+                            yield _sse_format(first[1], first[2], first[0])
+                    except queue.Empty:
+                        pass
+                else:
+                    time.sleep(1)
+        finally:
+            if q is not None and presence:
+                presence.unsubscribe(q)
+
+    response = Response(
+        stream_with_context(generate()),
+        content_type="text/event-stream",
+    )
+    response.headers["Cache-Control"] = "no-cache"
+    response.headers["X-Accel-Buffering"] = "no"  # disable proxy buffering (nginx)
+    return response
 
 @app.route("/api/lock", methods=["POST"])
 def api_lock():
@@ -303,4 +414,5 @@ if __name__ == "__main__":
     port = config.get("port", 5000)
     logger.info(f"PC Remote Lock backend starting on port {port}...")
     # Listen on 0.0.0.0 to enable local network accessibility
-    app.run(host="0.0.0.0", port=port, debug=False)
+    # threaded=True keeps long-lived SSE streams from blocking other requests
+    app.run(host="0.0.0.0", port=port, debug=False, threaded=True)

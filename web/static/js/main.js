@@ -87,42 +87,73 @@ document.addEventListener('DOMContentLoaded', () => {
     const serverTime = document.getElementById('server-time');
     const macAddress = document.getElementById('mac-address');
 
-    // Polling System
-    let pollInterval;
-    function pollStatus() {
-        fetch('/api/status')
-            .then(response => {
-                if (!response.ok) throw new Error('Network response not ok');
-                return response.json();
-            })
-            .then(data => {
-                // Update connection badge state
-                if (connectionBadge) {
-                    connectionBadge.className = 'status-badge badge-connected';
-                    if (badgeText) badgeText.textContent = 'Connected';
-                }
-                
-                // Update dashboard fields
-                if (serverUptime) serverUptime.textContent = data.uptime;
-                if (deviceName) deviceName.textContent = data.device_name;
-                if (ipAddress) ipAddress.textContent = data.ip_address;
-                if (serverTime) serverTime.textContent = data.current_time;
-                if (macAddress) macAddress.textContent = data.mac_address;
-            })
-            .catch(error => {
-                console.error('Error fetching server status:', error);
-                // Update connection badge state to disconnected
-                if (connectionBadge) {
-                    connectionBadge.className = 'status-badge badge-disconnected';
-                    if (badgeText) badgeText.textContent = 'Disconnected';
-                }
-            });
+    // ==============================================================================
+    // Live updates: Server-Sent Events (primary) + polling fallback
+    // ==============================================================================
+    //
+    // The backend exposes GET /api/events, an SSE stream carrying two named
+    // events:
+    //   - "telemetry" (every 1 s): the same payload as GET /api/status
+    //   - "presence"  (on every status.json write): the same payload as
+    //     GET /status.json
+    //
+    // The native EventSource API reconnects automatically; the server honors
+    // Last-Event-ID and replays the latest presence snapshot after a reconnect.
+    // If SSE is unsupported or the stream repeatedly fails to establish, we
+    // transparently fall back to the original polling loops (3 s telemetry,
+    // 5 s presence) so all functionality is preserved on any client.
+
+    function getStatusUpdateHandler() {
+        // Applies one /api/status-shaped payload to the dashboard UI.
+        // Returns true while the dashboard card exists on this page.
+        return function handleStatusData(data) {
+            if (!connectionBadge) return false;
+
+            connectionBadge.className = 'status-badge badge-connected';
+            if (badgeText) badgeText.textContent = 'Connected';
+
+            if (serverUptime) serverUptime.textContent = data.uptime;
+            if (deviceName) deviceName.textContent = data.device_name;
+            if (ipAddress) ipAddress.textContent = data.ip_address;
+            if (serverTime) serverTime.textContent = data.current_time;
+            if (macAddress) macAddress.textContent = data.mac_address;
+            return true;
+        };
     }
 
-    // Run polling if we are on the dashboard (indicated by existence of connectionBadge)
-    if (connectionBadge) {
-        pollStatus(); // initial poll
-        pollInterval = setInterval(pollStatus, 3000); // poll every 3 seconds
+    function markDisconnected() {
+        if (connectionBadge) {
+            connectionBadge.className = 'status-badge badge-disconnected';
+            if (badgeText) badgeText.textContent = 'Disconnected';
+        }
+    }
+
+    const handleStatusData = getStatusUpdateHandler();
+    let statusPollInterval = null;
+
+    function startStatusPolling() {
+        if (!connectionBadge || statusPollInterval) return;
+        const pollStatus = () => {
+            fetch('/api/status')
+                .then(response => {
+                    if (!response.ok) throw new Error('Network response not ok');
+                    return response.json();
+                })
+                .then(handleStatusData)
+                .catch(error => {
+                    console.error('Error fetching server status:', error);
+                    markDisconnected();
+                });
+        };
+        pollStatus(); // immediate poll
+        statusPollInterval = setInterval(pollStatus, 3000);
+    }
+
+    function stopStatusPolling() {
+        if (statusPollInterval) {
+            clearInterval(statusPollInterval);
+            statusPollInterval = null;
+        }
     }
 
     // Helper to show dynamic success overlay
@@ -441,6 +472,58 @@ document.addEventListener('DOMContentLoaded', () => {
         durationTimer = setInterval(updateDuration, 1000);
     }
 
+    function handlePresenceData(data) {
+        // Returns false when the presence card is absent (i.e. not this page).
+        if (!document.getElementById('presence-card')) return false;
+
+        // Redirect if status becomes offline
+        if (data && data.status === 'offline') {
+            if (FALLBACK_DOMAIN) {
+                window.location.href = FALLBACK_DOMAIN;
+            }
+            return true;
+        }
+
+        if (data && data.status === 'online') {
+            const statusEl = document.getElementById('presence-status');
+            const activityEl = document.getElementById('presence-activity');
+            const sessionStartedEl = document.getElementById('presence-session-started');
+            const deviceTitleEl = document.getElementById('presence-device-title');
+            const deviceEl = document.getElementById('presence-device');
+
+            if (statusEl && statusEl.textContent !== 'Online') {
+                statusEl.textContent = 'Online';
+                statusEl.className = 'presence-value text-success';
+            }
+
+            if (deviceTitleEl && data.device && deviceTitleEl.textContent !== data.device) {
+                deviceTitleEl.textContent = data.device;
+            }
+
+            if (deviceEl && data.device && deviceEl.textContent !== data.device) {
+                deviceEl.textContent = data.device;
+            }
+
+            if (data.activity !== lastActivity) {
+                lastActivity = data.activity;
+                if (activityEl) {
+                    activityEl.textContent = data.activity || 'Unavailable';
+                }
+            }
+
+            if (data.sessionStarted !== lastSessionStarted) {
+                lastSessionStarted = data.sessionStarted;
+                if (sessionStartedEl) {
+                    sessionStartedEl.textContent = formatSessionStarted(data.sessionStarted);
+                }
+                startDurationCounter(data.sessionStarted);
+            }
+        } else {
+            updateUIUnavailable();
+        }
+        return true;
+    }
+
     async function pollPresence() {
         try {
             const response = await fetch('/status.json', { cache: 'no-store' });
@@ -448,52 +531,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 throw new Error('Status fetch not ok');
             }
             const data = await response.json();
-            
-            // Redirect if status becomes offline
-            if (data && data.status === 'offline') {
-                if (FALLBACK_DOMAIN) {
-                    window.location.href = FALLBACK_DOMAIN;
-                }
-                return;
-            }
-
-            if (data && data.status === 'online') {
-                const statusEl = document.getElementById('presence-status');
-                const activityEl = document.getElementById('presence-activity');
-                const sessionStartedEl = document.getElementById('presence-session-started');
-                const deviceTitleEl = document.getElementById('presence-device-title');
-                const deviceEl = document.getElementById('presence-device');
-                
-                if (statusEl && statusEl.textContent !== 'Online') {
-                    statusEl.textContent = 'Online';
-                    statusEl.className = 'presence-value text-success';
-                }
-
-                if (deviceTitleEl && data.device && deviceTitleEl.textContent !== data.device) {
-                    deviceTitleEl.textContent = data.device;
-                }
-
-                if (deviceEl && data.device && deviceEl.textContent !== data.device) {
-                    deviceEl.textContent = data.device;
-                }
-
-                if (data.activity !== lastActivity) {
-                    lastActivity = data.activity;
-                    if (activityEl) {
-                        activityEl.textContent = data.activity || 'Unavailable';
-                    }
-                }
-
-                if (data.sessionStarted !== lastSessionStarted) {
-                    lastSessionStarted = data.sessionStarted;
-                    if (sessionStartedEl) {
-                        sessionStartedEl.textContent = formatSessionStarted(data.sessionStarted);
-                    }
-                    startDurationCounter(data.sessionStarted);
-                }
-            } else {
-                updateUIUnavailable();
-            }
+            handlePresenceData(data);
         } catch (e) {
             console.error('Error fetching presence:', e);
             updateUIUnavailable();
@@ -519,9 +557,87 @@ document.addEventListener('DOMContentLoaded', () => {
         startDurationCounter(null);
     }
 
-    if (document.getElementById('presence-card')) {
+    let presencePollInterval = null;
+
+    function startPresencePolling() {
+        if (!document.getElementById('presence-card') || presencePollInterval) return;
         pollPresence();
-        setInterval(pollPresence, 5000);
+        presencePollInterval = setInterval(pollPresence, 5000);
+    }
+
+    function stopPresencePolling() {
+        if (presencePollInterval) {
+            clearInterval(presencePollInterval);
+            presencePollInterval = null;
+        }
+    }
+
+    // ==============================================================================
+    // SSE wiring with automatic fallback to polling
+    // ==============================================================================
+    let eventSource = null;
+
+    function startPollingFallback() {
+        startStatusPolling();
+        startPresencePolling();
+    }
+
+    function stopPollingFallback() {
+        stopStatusPolling();
+        stopPresencePolling();
+    }
+
+    function startEventStream() {
+        // SSE needs at least one live-updates card on the page.
+        if (!window.EventSource || (!connectionBadge && !document.getElementById('presence-card'))) {
+            startPollingFallback();
+            return;
+        }
+
+        try {
+            eventSource = new EventSource('/api/events');
+        } catch (e) {
+            console.error('SSE unavailable, using polling fallback:', e);
+            startPollingFallback();
+            return;
+        }
+
+        eventSource.addEventListener('open', () => {
+            // Stream is (back) up — polling fallback can stop; EventSource
+            // reconnects automatically on drops, resending Last-Event-ID.
+            stopPollingFallback();
+        });
+
+        eventSource.addEventListener('telemetry', (ev) => {
+            try {
+                handleStatusData(JSON.parse(ev.data));
+            } catch (e) {
+                console.error('Bad telemetry event:', e);
+            }
+        });
+
+        eventSource.addEventListener('presence', (ev) => {
+            try {
+                handlePresenceData(JSON.parse(ev.data));
+            } catch (e) {
+                console.error('Bad presence event:', e);
+            }
+        });
+
+        eventSource.addEventListener('error', () => {
+            // While the browser retries the stream, keep the UI fresh via
+            // polling. If readyState === CLOSED (2) the stream failed entirely,
+            // so polling becomes the permanent mode for this page load.
+            markDisconnected();
+            startPollingFallback();
+        });
+    }
+
+    startEventStream();
+
+    // If SSE was never available, make sure the polling loops are running.
+    if (!eventSource) {
+        startPollingFallback();
     }
 
 });

@@ -5,6 +5,7 @@ import time
 import signal
 import atexit
 import logging
+import queue
 from datetime import datetime, timezone, timedelta
 import threading
 
@@ -14,6 +15,62 @@ logger = logging.getLogger("PCRemoteLock.Presence")
 STATUS_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "status.json")
 
 SESSION_STARTED = None
+
+# ==============================================================================
+# In-process SSE broadcaster (no external dependencies)
+# ==============================================================================
+# Subscribers hold ``queue.Queue`` instances; every status write publishes a
+# ``"presence"`` event carrying the JSON-serialized status payload. A monotonic
+# version number lets SSE clients recover missed events via Last-Event-ID on
+# reconnect.
+
+_subscribers_lock = threading.Lock()
+_subscribers = set()
+_event_version = 0
+_last_event = None  # (version, event_name, serialized_json_payload)
+
+
+def subscribe():
+    """Register and return a new subscriber queue for live status events."""
+    q = queue.Queue(maxsize=100)
+    with _subscribers_lock:
+        _subscribers.add(q)
+    return q
+
+
+def unsubscribe(q):
+    """Remove a subscriber queue (idempotent)."""
+    with _subscribers_lock:
+        _subscribers.discard(q)
+
+
+def get_last_event():
+    """Return the most recent (version, event, data) tuple, or None."""
+    with _subscribers_lock:
+        return _last_event
+
+
+def _publish(event, data_dict):
+    """Fan out a serialized event to every subscriber (non-blocking)."""
+    global _event_version, _last_event
+    try:
+        data = json.dumps(data_dict)
+    except (TypeError, ValueError):
+        return
+    with _subscribers_lock:
+        _event_version += 1
+        _last_event = (_event_version, event, data)
+        targets = list(_subscribers)
+    for q in targets:
+        try:
+            q.put_nowait((_event_version, event, data))
+        except queue.Full:
+            # Slow client — drop the oldest queued event so new state wins.
+            try:
+                q.get_nowait()
+                q.put_nowait((_event_version, event, data))
+            except Exception:
+                pass
 
 def write_status(status_str):
     global SESSION_STARTED
@@ -46,6 +103,7 @@ def write_status(status_str):
         with open(STATUS_PATH, "w") as f:
             json.dump(data, f, indent=4)
         logger.debug(f"Presence updated: {status_str} at {timestamp}")
+        _publish("presence", data)
     except Exception as e:
         logger.error(f"Failed to write status.json: {e}")
 
